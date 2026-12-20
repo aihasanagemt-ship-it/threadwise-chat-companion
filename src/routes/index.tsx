@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState, useEffect } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
@@ -7,76 +7,53 @@ import { Menu, SquarePen } from "lucide-react";
 import { Link } from "@tanstack/react-router";
 import { toast } from "sonner";
 
-import { FullScreenLoader, SetupNotice } from "@/components/chat/AuthShell";
-import { Composer } from "@/components/chat/Composer";
-import { ConversationList } from "@/components/chat/ConversationList";
-import { MessageList } from "@/components/chat/MessageList";
-import { Button } from "@/components/ui/button";
-import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
-import { useAuth } from "@/hooks/use-auth";
-import type { Conversation, Message } from "@/lib/chat-types";
-import { sendChatMessage } from "@/lib/chat.functions";
+import { FullScreenLoader, SetupNotice } from "@/components/chat/Composer";
 
-export const Route = createFileRoute("/")({
-  validateSearch: (search: Record<string, unknown>): { c?: string } => {
-    const c = search["c"];
-    return typeof c === "string" && c ? { c } : {};
-  },
+import { useAuth } from "@/hooks/use-auth";
+
+import { validateSearch } from "./index.config";
+
+export const Route = createFileRoute("/")(_validator: typeof validateSearch,
   head: () => ({
-    meta: [
-      { title: "Hasan AI — Chat" },
-      { name: "description", content: "Chat with Hasan AI and pick up any past conversation where you left off." },
-      { property: "og:title", content: "Hasan AI — Chat" },
-      { property: "og:description", content: "Chat with Hasan AI and pick up any past conversation where you left off." },
-      { property: "og:type", content: "website" },
-      { name: "twitter:card", content: "summary" },
-    ],
+    title: "Hasan AI – Chat",
+    description: "Chat with Hasan AI",
+    og: { title: "Hasan AI – Chat", description: "Chat with Hasan AI", type: "website", url: "https://threadwise-chat-companion.netlify.app/" },
   }),
+  beforeLoad: async ({ context }) => {
+    if (context.auth.status === "unconfigured") throw Route.navigate({ to: "/auth" });
+    if (context.auth.status !== "signed-in") throw Route.navigate({ to: "/auth" });
+  },
   component: ChatPage,
 });
 
 function ChatPage() {
-  const { c } = Route.useSearch();
-  const navigate = Route.useNavigate();
-  const auth = useAuth();
-  const signedOut = auth.status === "signed-out";
-
-  useEffect(() => {
-    if (signedOut) void navigate({ to: "/auth" });
-  }, [signedOut, navigate]);
-
-  if (auth.status === "unconfigured") return <SetupNotice />;
-  if (auth.status !== "signed-in") return <FullScreenLoader />;
-  return <Chat supabase={auth.supabase} session={auth.session} activeId={c ?? null} />;
-}
-
-type ChatProps = { supabase: SupabaseClient; session: Session; activeId: string | null };
-
-function Chat({ supabase, session, activeId }: ChatProps) {
-  const navigate = Route.useNavigate();
+  const { auth } = useAuth();
+  const navigate = useNavigate();
   const queryClient = useQueryClient();
   const send = useServerFn(sendChatMessage);
+
   const [menuOpen, setMenuOpen] = useState(false);
   const [pendingText, setPendingText] = useState<string | null>(null);
-  const userId = session.user.id;
+
+  const userId = auth.session?.user.id;
 
   const conversations = useQuery({
     queryKey: ["conversations", userId],
     queryFn: async () => {
-      const { data, error } = await supabase
-        .from("conversations")
+      const { data, error } = await auth.supabase.from("conversations")
         .select("id, title, updated_at")
         .order("updated_at", { ascending: false });
       if (error) throw error;
       return (data ?? []) as Conversation[];
     },
+    enabled: !!userId,
   });
 
   const messages = useQuery({
     queryKey: ["messages", activeId],
-    enabled: activeId !== null,
     queryFn: async () => {
-      const { data, error } = await supabase
+      if (!activeId) return [];
+      const { data, error } = await auth.supabase
         .from("messages")
         .select("id, conversation_id, role, content, created_at")
         .eq("conversation_id", activeId ?? "")
@@ -84,116 +61,126 @@ function Chat({ supabase, session, activeId }: ChatProps) {
       if (error) throw error;
       return (data ?? []) as Message[];
     },
+    enabled: activeId !== null,
   });
 
-  mutationFn: async (text: string) => {
-    const { data: { user }, } = await supabase.auth.getUser();
-    if (!user) throw new Error("Please sign in again.");
+  const mutation = useMutation({
+    mutationFn: async (text: string) => {
+      const { data: { user }, } = await auth.supabase.auth.getUser();
+      if (!user) throw new Error("Please sign in again.");
 
-    const response = await supabase.functions.invoke("workflow-proxy",
-      {
+      const response = await auth.supabase.functions.invoke("workflow-proxy", {
         body: { conversationId: activeId, message: text },
-      }
-    );
-    if (response.error) throw response.error;
-    return response.data;
-  },
-});
+      });
 
+      if (response.error) throw response.error;
+      return response.data;
+    },
     onMutate: (text) => setPendingText(text),
     onSuccess: async (result) => {
       const id = result.conversationId;
       if (id) {
-        queryClient.setQueryData<Message[]>(["messages", id], (old = []) => {
-          const known = new Set(old.map((message) => message.id));
-          return [...old, ...result.messages.filter((message) => !known.has(message.id))];
+        queryClient.setQueryData<Message[]>(["messages", id], (old) => {
+          const known = new Set(old?.map((m) => m.id) ?? []);
+          return [...(old ?? []), ...(result.messages?.filter((m: Message) => !known.has(m.id)) ?? [])];
         });
         void queryClient.invalidateQueries({ queryKey: ["conversations", userId] });
-        if (id !== activeId) await navigate({ to: "/", search: { c: id } });
+        if (id !== activeId) await navigate({ to: "/", search: { activeId: id } });
       }
       if (result.error) toast.error(result.error);
     },
     onError: (error) => {
-      toast.error(error instanceof Error ? error.message : "Your message could not be sent.");
+      toast.error(error instanceof Error ? error.message : String(error));
     },
     onSettled: () => setPendingText(null),
   });
 
   const signOut = async () => {
-    await supabase.auth.signOut();
+    await auth.supabase.auth.signOut();
     queryClient.clear();
   };
 
   const list = conversations.data ?? [];
-  const title = list.find((conversation) => conversation.id === activeId)?.title ?? "New chat";
-  const shown = activeId ? (messages.data ?? []) : [];
+  const loading = conversations.isPending;
+  const failed = conversations.isError;
+  const shown = messages.data ?? [];
   const empty = shown.length === 0 && pendingText === null;
-
-  const sidebar = (
-    <ConversationList
-      conversations={list}
-      loading={conversations.isPending}
-      failed={conversations.isError}
-      activeId={activeId}
-      email={session.user.email ?? ""}
-      onNavigate={() => setMenuOpen(false)}
-      onSignOut={() => void signOut()}
-    />
-  );
 
   return (
     <div className="flex h-dvh overflow-hidden bg-background">
-      <aside className="hidden w-72 shrink-0 border-r border-sidebar-border md:block">{sidebar}</aside>
+      <aside className={`hidden w-72 shrink-0 flex-col border-r bg-muted/40 md:flex ${menuOpen ? "fixed inset-y-0 left-0 z-50 flex border-r-0 shadow-lg bg-background" : ""}`}>
+        <ConversationList
+          conversations={list}
+          loading={loading}
+          failed={failed}
+          activeId={activeId}
+          email={auth.session?.user.email ?? ""}
+          onNavigate={() => setMenuOpen(false)}
+          onSignOut={async () => {
+            await signOut();
+            await navigate({ to: "/auth" });
+          }}
+        />
+      </aside>
 
       <Sheet open={menuOpen} onOpenChange={setMenuOpen}>
-        <SheetContent side="left" className="w-[85%] max-w-xs gap-0 p-0">
+        <SheetContent side="left" className="w-[85%] p-0">
           <SheetTitle className="sr-only">Conversations</SheetTitle>
-          <SheetDescription className="sr-only">Start a new chat or open a past one.</SheetDescription>
-          {sidebar}
+          <SheetDescription className="sr-only">Conversation history</SheetDescription>
+          <ConversationList
+            conversations={list}
+            loading={loading}
+            failed={failed}
+            activeId={activeId}
+            email={auth.session?.user.email ?? ""}
+            onNavigate={() => setMenuOpen(false)}
+            onSignOut={async () => {
+              await signOut();
+              await navigate({ to: "/auth" });
+            }}
+          />
         </SheetContent>
       </Sheet>
 
       <main className="flex min-w-0 flex-1 flex-col">
-        <header className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 border-b border-border px-2 py-2 md:px-5 md:py-3">
-          <Button
-            variant="ghost"
-            size="icon"
-            className="md:hidden"
-            aria-label="Open conversations"
-            onClick={() => setMenuOpen(true)}
-          >
-            <Menu className="size-5" />
+        <header className="flex h-16 items-center border-b px-4">
+          <Button variant="ghost" size="icon" className="md:hidden" onClick={() => setMenuOpen(true)}>
+            <Menu className="h-5 w-5" />
           </Button>
-          <span className="hidden md:block" />
-          <h1 className="min-w-0 truncate text-center text-base font-medium md:text-left">{title}</h1>
-          <Button asChild variant="ghost" size="icon" className="md:hidden" aria-label="New chat">
-            <Link to="/" search={{}}>
-              <SquarePen className="size-5" />
-            </Link>
-          </Button>
-          <span className="hidden md:block" />
+
+          <div className="flex flex-1 items-center gap-2">
+            <span className="font-semibold">{shown.find((m) => m.role === "assistant")?.content}</span>
+          </div>
+
+          <Link to="/" search={{ activeId: undefined }}>
+            <Button variant="ghost" size="icon">
+              <SquarePen className="h-5 w-5" />
+            </Button>
+          </Link>
         </header>
 
-        <div className="min-h-0 flex-1 overflow-y-auto">
-          {activeId !== null && messages.isPending ? (
-            <p className="px-4 py-8 text-center text-sm text-muted-foreground">Loading messages…</p>
-          ) : activeId !== null && messages.isError ? (
-            <p className="px-4 py-8 text-center text-sm text-muted-foreground">
-              This conversation could not be loaded.
-            </p>
-          ) : empty ? (
-            <div className="flex h-full flex-col items-center justify-center px-6 text-center">
-              <h2 className="font-display text-4xl leading-tight sm:text-5xl">How can I help today?</h2>
-              <p className="mt-3 max-w-xs text-sm text-muted-foreground">
-                Ask anything. Every message is saved, so you can come back to it later.
-              </p>
-            </div>
+        <div className="flex-1 overflow-y-auto">
+          {empty ? (
+            <SetupNotice />
           ) : (
-            <MessageList messages={shown} pendingText={pendingText} />
+            <div className="flex h-full flex-col items-center justify-center p-4">
+              <div className="mx-auto w-full max-w-4xl flex-1 py-4">
+                <MessageList
+                  messages={shown}
+                  pendingText={pendingText}
+                />
+              </div>
+            </div>
           )}
         </div>
 
-        <Composer disabled={sendMutation.isPending} onSend={(text) => sendMutation.mutate(text)} />
+        <Composer
+          disabled={mutation.isPending || auth.status !== "signed-in"}
+          onSend={(text) => {
+            if (activeId) mutation.mutate(text);
+          }}
+          prompt={null}
+        />
       </main>
     </div>
   );
