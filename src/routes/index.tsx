@@ -86,17 +86,20 @@ function Chat({ supabase, session, activeId }: ChatProps) {
     },
   });
 
-  const sendMutation = useMutation({
-    mutationFn: async (text: string) => {
-      const { data } = await supabase.auth.getSession();
-      const token = data.session?.access_token;
-      if (!token) throw new Error("Please sign in again.");
-            const response = await supabase.functions.invoke("workflow-proxy", {
+  mutationFn: async (text: string) => {
+    const { data: { user }, } = await supabase.auth.getUser();
+    if (!user) throw new Error("Please sign in again.");
+
+    const response = await supabase.functions.invoke("workflow-proxy",
+      {
         body: { conversationId: activeId, message: text },
-      });
-      if (response.error) throw response.error;
-      return response.data;
-    },
+      }
+    );
+    if (response.error) throw response.error;
+    return response.data;
+  },
+});
+
     onMutate: (text) => setPendingText(text),
     onSuccess: async (result) => {
       const id = result.conversationId;
