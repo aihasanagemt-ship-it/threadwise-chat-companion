@@ -28,3 +28,10 @@ use the editor.
   own key and store it in Secrets.
 - **Secrets.** Lovable manages them. Do not put secret values in the repo.
 <!-- LOVABLE:END -->
+
+## Project rules
+
+- Backend is the user's own Supabase project, not Lovable Cloud: never call supabase--enable or import `@/integrations/supabase/*`. Why: the user chose to bring their own project.
+- Supabase connection details live in the SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY secrets; the browser gets them from `getPublicConfig` via the root loader and `useAuth()`. Why: no values are committed and one place owns the client.
+- Schema changes go in `db/schema.sql` as a re-runnable script the user runs in their Supabase SQL editor. Why: Lovable cannot run migrations on an external project.
+- Sending a chat message goes through the `sendChatMessage` server function, which verifies the user's token, saves both messages under row-level security and calls N8N_WEBHOOK_URL. Why: the webhook URL stays server-side and every message is saved even if the tab closes.
