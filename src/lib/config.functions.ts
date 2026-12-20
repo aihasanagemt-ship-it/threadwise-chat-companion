@@ -5,8 +5,8 @@ export type PublicConfig = { supabaseUrl: string; supabasePublishableKey: string
 /** Browser-safe connection details for the Supabase project. Returns null until both are set. */
 export const getPublicConfig = createServerFn({ method: "GET" }).handler(
   async (): Promise<PublicConfig> => {
-    const supabaseUrl = process.env["SUPABASE_URL"]?.trim();
-    const supabasePublishableKey = process.env["SUPABASE_PUBLISHABLE_KEY"]?.trim();
+    const supabaseUrl = process.env["CHAT_SUPABASE_URL"]?.trim();
+    const supabasePublishableKey = process.env["CHAT_SUPABASE_PUBLISHABLE_KEY"]?.trim();
     if (!supabaseUrl || !supabasePublishableKey) return null;
     return { supabaseUrl, supabasePublishableKey };
   },

@@ -27,8 +27,8 @@ async function askWebhook(webhookUrl: string, payload: Record<string, string>) {
 
 /** Saves the user's message, asks the n8n webhook for a reply and saves that too. */
 export async function sendMessage({ token, conversationId, message }: SendInput): Promise<SendResult> {
-  const supabaseUrl = process.env["SUPABASE_URL"]?.trim();
-  const supabaseKey = process.env["SUPABASE_PUBLISHABLE_KEY"]?.trim();
+  const supabaseUrl = process.env["CHAT_SUPABASE_URL"]?.trim();
+  const supabaseKey = process.env["CHAT_SUPABASE_PUBLISHABLE_KEY"]?.trim();
   const webhookUrl = process.env["N8N_WEBHOOK_URL"]?.trim();
   if (!supabaseUrl || !supabaseKey) return fail("The chat is not connected to its database yet.");
 
