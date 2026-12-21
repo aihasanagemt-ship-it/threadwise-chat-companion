@@ -1,8 +1,14 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { sendMessage } from "@/lib/chat.server";
 
 const mocks = vi.hoisted(() => ({ createClient: vi.fn(), from: vi.fn(), getUser: vi.fn() }));
 vi.mock("@supabase/supabase-js", () => ({ createClient: mocks.createClient }));
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+});
 
 beforeEach(() => {
   vi.resetAllMocks();
@@ -45,5 +51,40 @@ describe("existing chat tables", () => {
     expect(result.error).toBeNull();
     expect(result.messages).toHaveLength(2);
     vi.unstubAllGlobals();
+  });
+
+  it.each([
+    [500, "No authentication data defined on node!", "missing authentication credentials"],
+    [503, "Provider unavailable", "n8n returned HTTP 503"],
+    [200, "", "n8n returned no reply"],
+  ])("keeps the saved message and explains webhook failure %s without saving an assistant error", async (status, body, expected) => {
+    vi.stubEnv("N8N_WEBHOOK_URL", "https://example.test/webhook");
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(body, { status })));
+    const single = vi.fn()
+      .mockResolvedValueOnce({ data: { id: "chat-1" }, error: null })
+      .mockResolvedValueOnce({ data: { id: "message-1", role: "user", content: "Hello" }, error: null });
+    const insert = vi.fn().mockReturnThis();
+    mocks.from.mockReturnValue({ insert, select: vi.fn().mockReturnValue({ single }) });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const result = await sendMessage({ token: "test-token", conversationId: null, message: "Hello" });
+    expect(result.error).toContain(expected);
+    expect(result.conversationId).toBe("chat-1");
+    expect(result.messages).toEqual([{ id: "message-1", role: "user", content: "Hello" }]);
+    expect(insert).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not expose echoed webhook secrets in errors or logs", async () => {
+    const webhook = "https://example.test/private-webhook";
+    vi.stubEnv("N8N_WEBHOOK_URL", webhook);
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(`Failed request to ${webhook}`, { status: 500 })));
+    const single = vi.fn()
+      .mockResolvedValueOnce({ data: { id: "chat-1" }, error: null })
+      .mockResolvedValueOnce({ data: { id: "message-1", role: "user" }, error: null });
+    mocks.from.mockReturnValue({ insert: vi.fn().mockReturnThis(), select: vi.fn().mockReturnValue({ single }) });
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const result = await sendMessage({ token: "test-token", conversationId: null, message: "Hello" });
+    expect(result.error).toContain("n8n returned HTTP 500");
+    expect(result.error).not.toContain(webhook);
+    expect(log).toHaveBeenCalledExactlyOnceWith("n8n webhook failed [500]; category: provider-error");
   });
 });

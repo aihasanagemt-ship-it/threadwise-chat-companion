@@ -19,10 +19,18 @@ async function askWebhook(webhookUrl: string, payload: Record<string, string>) {
   });
   const body = await response.text();
   if (!response.ok) {
-    console.error(`n8n webhook failed [${response.status}]: ${body.slice(0, 500)}`);
-    return null;
+    // Never log the body or request URL: provider errors can echo secrets.
+    const missingAuthentication = body.includes("No authentication data defined on node!");
+    console.error(`n8n webhook failed [${response.status}]; category: ${missingAuthentication ? "missing-node-authentication" : "provider-error"}`);
+    return {
+      reply: null,
+      error: missingAuthentication
+        ? "Your message was saved, but an n8n workflow node is missing authentication credentials. Configure that node in n8n before trying again."
+        : `Your message was saved, but n8n returned HTTP ${response.status}. Check the workflow before trying again.`,
+    };
   }
-  return extractReply(body);
+  const reply = extractReply(body);
+  return { reply, error: reply ? null : "Your message was saved, but n8n returned no reply. Check the workflow's webhook response." };
 }
 
 /** Saves the user's message, asks the n8n webhook for a reply and saves that too. */
@@ -93,9 +101,11 @@ export async function sendMessage({ token, conversationId, message }: SendInput)
 
   let reply: string | null = null;
   try {
-    reply = await askWebhook(webhookUrl, { message, userId: user.id, conversationId: activeId });
-  } catch (error) {
-    console.error("n8n webhook request failed:", error);
+    const result = await askWebhook(webhookUrl, { message, userId: user.id, conversationId: activeId });
+    if (result.error) return fail(result.error, activeId, saved);
+    reply = result.reply;
+  } catch {
+    console.error("n8n webhook request failed; category: connection-or-timeout");
   }
   if (!reply) {
     return fail("The assistant did not answer. Please try again.", activeId, saved);
