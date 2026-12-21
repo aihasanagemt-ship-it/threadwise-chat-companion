@@ -1,33 +1,30 @@
-import { useState } from "react";
-import { createFileRoute, redirect, useNavigate, Link } from "@tanstack/react-router";
+import { useEffect, useState } from "react";
+import { createFileRoute, useNavigate, Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Menu, SquarePen } from "lucide-react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
-import { Composer, SetupNotice } from "@/components/chat/Composer";
+import { Composer } from "@/components/chat/Composer";
+import { FullScreenLoader, SetupNotice } from "@/components/chat/AuthShell";
+import { useServerFn } from "@tanstack/react-start";
+import type { Session, SupabaseClient } from "@supabase/supabase-js";
+import { sendChatMessage } from "@/lib/chat.functions";
+import type { Conversation, Message } from "@/lib/chat-types";
 import { ConversationList } from "@/components/chat/ConversationList";
 import { MessageList } from "@/components/chat/MessageList";
 import { useAuth } from "@/hooks/use-auth";
-
-import { validateSearch } from "./index.config";
-
-type Conversation = { id: string; title: string | null; updated_at: string };
-type Message = {
-  id: string;
-  conversation_id: string;
-  role: "user" | "assistant";
-  content: string;
-  created_at: string;
-};
 
 const TITLE = "Hasan AI – Chat";
 const DESCRIPTION = "Chat with Hasan AI";
 const URL = "https://threadwise-chat-companion.netlify.app/";
 
 export const Route = createFileRoute("/")({
-  validateSearch,
+  validateSearch: (search: Record<string, unknown>): { c?: string } => {
+    const c = search["c"];
+    return typeof c === "string" && c ? { c } : {};
+  },
   head: () => ({
     meta: [
       { title: TITLE },
@@ -38,29 +35,39 @@ export const Route = createFileRoute("/")({
       { property: "og:url", content: URL },
     ],
   }),
-  beforeLoad: ({ context }) => {
-    // Covers both "unconfigured" and any other non-signed-in state.
-    if (context.auth.status !== "signed-in") throw redirect({ to: "/auth" });
-  },
   component: ChatPage,
 });
 
 function ChatPage() {
-  const { auth } = useAuth();
+  const auth = useAuth();
+  const navigate = Route.useNavigate();
+  const { c } = Route.useSearch();
+  const signedOut = auth.status === "signed-out";
+  useEffect(() => {
+    if (signedOut) void navigate({ to: "/auth" });
+  }, [signedOut, navigate]);
+  if (auth.status === "unconfigured") return <SetupNotice />;
+  if (auth.status !== "signed-in") return <FullScreenLoader />;
+  return <Chat supabase={auth.supabase} session={auth.session} activeId={c ?? null} />;
+}
+
+function Chat({ supabase, session, activeId }: {
+  supabase: SupabaseClient; session: Session; activeId: string | null;
+}) {
+  const send = useServerFn(sendChatMessage);
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const { activeId } = Route.useSearch();
 
   const [menuOpen, setMenuOpen] = useState(false);
   const [pendingText, setPendingText] = useState<string | null>(null);
 
-  const userId = auth.session?.user.id;
+  const userId = session.user.id;
 
   const conversations = useQuery({
     queryKey: ["conversations", userId],
     queryFn: async () => {
-      const { data, error } = await auth.supabase
-        .from("conversations")
+      const { data, error } = await supabase
+        .from("ai_conversations")
         .select("id, title, updated_at")
         .order("updated_at", { ascending: false });
       if (error) throw error;
@@ -72,8 +79,8 @@ function ChatPage() {
   const messages = useQuery({
     queryKey: ["messages", activeId],
     queryFn: async () => {
-      const { data, error } = await auth.supabase
-        .from("messages")
+      const { data, error } = await supabase
+        .from("ai_messages")
         .select("id, conversation_id, role, content, created_at")
         .eq("conversation_id", activeId as string)
         .order("created_at", { ascending: true });
@@ -85,20 +92,17 @@ function ChatPage() {
 
   const mutation = useMutation({
     mutationFn: async (text: string) => {
-      const {
-        data: { user },
-      } = await auth.supabase.auth.getUser();
-      if (!user) throw new Error("Please sign in again.");
-
-      const response = await auth.supabase.functions.invoke("workflow-proxy", {
-        body: { conversationId: activeId ?? null, message: text },
+      const { data } = await supabase.auth.getSession();
+      const token = data.session?.access_token;
+      if (!token) throw new Error("Please sign in again.");
+      return send({
+        data: { conversationId: activeId, message: text },
+        headers: { Authorization: `Bearer ${token}` },
       });
-      if (response.error) throw response.error;
-      return response.data;
     },
     onMutate: (text) => setPendingText(text),
     onSuccess: async (result) => {
-      const id: string | undefined = result?.conversationId;
+      const id = result.conversationId;
       if (id) {
         queryClient.setQueryData<Message[]>(["messages", id], (old) => {
           const known = new Set(old?.map((m) => m.id) ?? []);
@@ -108,7 +112,7 @@ function ChatPage() {
           return [...(old ?? []), ...incoming];
         });
         void queryClient.invalidateQueries({ queryKey: ["conversations", userId] });
-        if (id !== activeId) await navigate({ to: "/", search: { activeId: id } });
+        if (id !== activeId) await navigate({ to: "/", search: { c: id } });
       }
       if (result?.error) toast.error(result.error);
     },
@@ -119,7 +123,7 @@ function ChatPage() {
   });
 
   const handleSignOut = async () => {
-    await auth.supabase.auth.signOut();
+    await supabase.auth.signOut();
     queryClient.clear();
     await navigate({ to: "/auth" });
   };
@@ -137,7 +141,7 @@ function ChatPage() {
       loading={loading}
       failed={failed}
       activeId={activeId}
-      email={auth.session?.user.email ?? ""}
+      email={session.user.email ?? ""}
       onNavigate={() => setMenuOpen(false)}
       onSignOut={handleSignOut}
     />
@@ -176,7 +180,7 @@ function ChatPage() {
           </div>
 
           <Button variant="ghost" size="icon" asChild aria-label="New chat">
-            <Link to="/" search={{ activeId: undefined }}>
+            <Link to="/" search={{}}>
               <SquarePen className="h-5 w-5" />
             </Link>
           </Button>
@@ -195,9 +199,8 @@ function ChatPage() {
         </div>
 
         <Composer
-          disabled={mutation.isPending || auth.status !== "signed-in"}
+          disabled={mutation.isPending}
           onSend={(text) => mutation.mutate(text)}
-          prompt={null}
         />
       </main>
     </div>

@@ -45,7 +45,7 @@ export async function sendMessage({ token, conversationId, message }: SendInput)
   let activeId = conversationId;
   if (activeId) {
     const { data, error } = await supabase
-      .from("conversations")
+      .from("ai_conversations")
       .update({ updated_at: new Date().toISOString() })
       .eq("id", activeId)
       .select("id")
@@ -57,7 +57,7 @@ export async function sendMessage({ token, conversationId, message }: SendInput)
   } else {
     const title = message.replace(/\s+/g, " ").slice(0, 60);
     const { data, error } = await supabase
-      .from("conversations")
+      .from("ai_conversations")
       .insert({ user_id: user.id, title })
       .select("id")
       .single();
@@ -71,7 +71,7 @@ export async function sendMessage({ token, conversationId, message }: SendInput)
   const saved: Message[] = [];
   const save = async (role: Message["role"], content: string) => {
     const { data, error } = await supabase
-      .from("messages")
+      .from("ai_messages")
       .insert({ conversation_id: activeId, user_id: user.id, role, content })
       .select(MESSAGE_COLUMNS)
       .single();
