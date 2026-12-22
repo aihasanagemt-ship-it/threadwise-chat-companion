@@ -1,0 +1,7 @@
+# On Netlify, the build's Nitro step detects Netlify and uses its `netlify` preset:
+# static files are written to `dist/` and the server function to
+# `.netlify/functions-internal/` (picked up automatically). Publishing `dist/client`
+# fails because that folder is never created.
+[build]
+  command = "bun run build"
+  publish = "dist"
